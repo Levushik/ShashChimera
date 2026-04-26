@@ -1,112 +1,113 @@
 # Chess Analysis Agent
 
-Standalone LLM-agent: принимает данные от шахматного движка → возвращает объяснение позиции на английском.  
-Designed for qwen3-0.6b via LM Studio. Работает локально, без интернета.
+Standalone LLM agent: takes data from a chess engine and returns an English explanation of the position.  
+Designed for qwen3-0.6b via LM Studio. Runs locally, without internet.
 
----
+***
 
-## Архитектура
+## Architecture
 
-```
+```text
 EngineResult (mock / real UCI)
         │
         ▼
   retriever.py  ──── BM25 ────► knowledge_base.py
-        │                        (28 теоретических чанков)
+        │                        (28 theory chunks)
         ▼
-   prompt.py   ──── собирает промпт (~150 токенов)
+   prompt.py   ──── builds prompt (~150 tokens)
         │
         ▼
     llm.py     ──── POST /v1/chat/completions ──► LM Studio
         │
         ▼
-   str response  (think-теги удалены)
+   str response  (think-tags removed)
 ```
 
-**Потоки данных:**
+**Data flow:**
 
-| Файл | Роль |
-|---|---|
-| `mock_engine.py` | Входные данные: eval, best_move_san, WDL, shashin_type |
-| `retriever.py` | BM25-поиск по knowledge_base, top-2 чанка |
-| `shashin.py` | Словарь типов позиций (Tal/Capablanca/Petrosian → текст) |
-| `prompt.py` | Сборка промпта; FEN намеренно исключён |
-| `llm.py` | HTTP-клиент LM Studio, strip `<think>` |
-| `config.py` | Все константы через env vars |
+| File             | Role                                                                                  |
+|------------------|---------------------------------------------------------------------------------------|
+| `mock_engine.py` | Input data: eval, best_move_san, WDL, shashin_type                                    |
+| `retriever.py`   | BM25 search over knowledge_base, top-2 chunks                                         |
+| `shashin.py`     | Dictionary of position types (Tal/Capablanca/Petrosian → text)                        |
+| `prompt.py`      | Prompt construction; FEN is intentionally excluded                                    |
+| `llm.py`         | LM Studio HTTP client, strips `<think>`                                               |
+| `config.py`      | All constants via environment variables                                               |
 
----
+***
 
-## Входные данные (`EngineResult`)
+## Input data (`EngineResult`)
 
 ```python
 EngineResult(
-    fen="...",            # только для идентификации позиции, в промпт НЕ идёт
-    best_move_uci="e1g1", # UCI — только для leak-проверки в тестах
-    best_move_san="O-O",  # SAN — единственная нотация в промпте и ответе
-    score_cp=200,         # centipawns; None если мат
-    mate_in=1,            # плей до мата; None если нет
-    wdl_win=620,          # 0–1000, сумма = 1000
+    fen="...",             # only for identifying the position; NOT sent in the prompt
+    best_move_uci="e1g1",  # UCI — used only for leak-checks in tests
+    best_move_san="O-O",   # SAN — the only notation used in the prompt and answer
+    score_cp=200,          # centipawns; None if mate
+    mate_in=1,             # plies to mate; None if no forced mate
+    wdl_win=620,           # 0–1000, sum = 1000
     wdl_draw=310,
     wdl_loss=70,
     depth=22,
-    shashin_type="Tal",   # "Tal" | "Capablanca" | "Petrosian"
-    side_to_move="white", # "white" | "black"
+    shashin_type="Tal",    # "Tal" | "Capablanca" | "Petrosian"
+    side_to_move="white",  # "white" | "black"
 )
 ```
 
-Параметры пользователя: `level` (beginner/intermediate/advanced), `question` (best_move/explain/plan), `moves_history` (последние ходы в SAN).
+User parameters: `level` (beginner/intermediate/advanced), `question` (best_move/explain/plan), `moves_history` (recent moves in SAN).
 
----
+***
 
-## Расширение knowledge base
+## Extending the knowledge base
 
-Добавить чанк в `knowledge_base.py`:
+Add a chunk to `knowledge_base.py`:
 
 ```python
 {
     "id":   "unique_id",
-    "tags": ["тема", "Shashin-тип", "ключевые слова для BM25"],
-    "text": "Принцип, написанный одним абзацем на английском.",
+    "tags": ["topic", "Shashin-type", "BM25 keywords"],
+    "text": "A principle written as a single paragraph in English.",
 },
 ```
 
-**Правила:**
-- Один чанк — один принцип. Длина: 2–5 предложений.
-- `tags` влияют только на читаемость; BM25 ищет по `text`.
-- Чем конкретнее термины в тексте, тем точнее поиск (пишите "isolated pawn", "rook on 7th rank", а не "weak piece").
-- Индекс BM25 пересобирается автоматически при импорте `retriever.py`.
+**Rules:**
 
----
+- One chunk = one principle, length 2–5 sentences.
+- `tags` affect only readability; BM25 searches over `text`.
+- The more specific the terms in `text`, the better the retrieval (write `"isolated pawn"`, `"rook on 7th rank"`, not `"weak piece"`).
+- The BM25 index is rebuilt automatically when `retriever.py` is imported.
 
-## Сильные стороны
+***
 
-- **Нет галлюцинаций о позиции** — модель не видит FEN, не "читает" доску; только структурированные факты от движка.
-- **BM25 без зависимостей** — `rank_bm25` ~1 MB RAM, работает на любом телефоне.
-- **Короткий промпт** (~150 токенов) — укладывается в контекст 0.6b-модели.
-- **Легко тестируется** — `smoke_test.py --dry-run` не требует LM Studio.
+## Strengths
 
-## Слабые стороны
+- **No hallucinations about the board**: the model does not see the FEN and does not “read” the position; it only sees structured facts from the engine.
+- **Dependency-free BM25**: `rank_bm25` uses ~1 MB RAM and runs on any phone.
+- **Short prompt** (~150 tokens): fits comfortably into the context window of a 0.6b model.
+- **Easy to test**: `smoke_test.py --dry-run` does not require LM Studio.
 
-- **Качество ответа зависит от качества входных данных** — если движок даст плохой `best_move_san`, модель его и объяснит.
-- **BM25 не понимает семантику** — запрос "endgame with rook" не найдёт чанк про "Philidor position" если там нет слова "rook". Лечится добавлением синонимов в `text` чанка.
-- **`shashin_type` пока эвристический** — в `mock_engine.py` считается по `score_cp`, а не реальным выводом ShashChess. При интеграции с движком нужно парсить UCI-вывод.
-- **Модель 0.6b не проверяет корректность хода** — она объясняет то, что ей сказали. Неверный `best_move_san` от движка не будет оспорен.
+## Weaknesses
 
----
+- **Answer quality depends on input quality**: if the engine provides a bad `best_move_san`, that is exactly what the model will explain.
+- **BM25 is not semantic**: a query like `"endgame with rook"` will not find a chunk about the `"Philidor position"` if the word `"rook"` is not present there; this is mitigated by adding synonyms into the chunk `text`.
+- **`shashin_type` is currently heuristic**: in `mock_engine.py` it is computed from `score_cp`, not from real ShashChess output; when integrating with the engine, you should parse the UCI output instead.
+- **The 0.6b model does not validate move legality**: it explains the move it is given; an incorrect `best_move_san` from the engine will not be challenged.
 
-## Запуск
+***
+
+## Running
 
 ```bash
 pip install httpx rank-bm25
 
-# тесты без LM Studio
+# tests without LM Studio
 python3 smoke_test.py --dry-run
 
-# тесты с живой моделью → пишет smoke_results.md
+# tests with a live model → writes smoke_results.md
 python3 smoke_test.py
 
-# кастомный файл отчёта
+# custom report file
 python3 smoke_test.py -o my_report.md
 ```
 
-Настройка через env vars: `ENGINE_PATH`, `LM_STUDIO_URL`, `MODEL_NAME`, `MAX_LLM_TOKENS`, `ENGINE_DEPTH`.
+Configuration via environment variables: `ENGINE_PATH`, `LM_STUDIO_URL`, `MODEL_NAME`, `MAX_LLM_TOKENS`, `ENGINE_DEPTH`.
